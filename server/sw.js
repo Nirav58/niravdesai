@@ -1,5 +1,5 @@
 // Keeps the card working without internet after the first visit.
-const N = 'holocard-2';
+const N = 'holocard-3';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== N).map(x => caches.delete(x)))).then(() => clients.claim())));
 self.addEventListener('fetch', e => {

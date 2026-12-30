@@ -5,7 +5,7 @@ import { uniforms, buildFigure, buildModel } from './figure.js';
 import { buildBlock } from './block.js';
 import { Film } from './film.js';
 import { loadPerson, Actor } from './person.js';
-import { applyFace } from './face.js';
+import { applyFace, dress } from './face.js';
 import { canvas } from './photo.js';
 
 const FOV = 32, still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -78,7 +78,7 @@ export class Stage {
   setLabel(name, tag, theme, accent) {
     const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 1400; c.height = 300; const f = (w, s) => `${w} ${s}px Sora, system-ui, sans-serif`;
     let s = 132; g.font = f(800, s); const w = g.measureText(name).width; if (w > 1300) s *= 1300 / w;
-    const ink = theme === 'holo' ? '#eafffb' : theme === 'real' ? '#1f1b18' : '#ffffff', tagInk = theme === 'holo' ? '#ffd23f' : theme === 'real' ? '#a63f17' : '#fff3b8';
+    const ink = theme === 'holo' ? '#eafffb' : theme === 'real' ? '#1f1b18' : '#ffffff', tagInk = theme === 'holo' ? '#ff8b45' : theme === 'real' ? '#c24a0c' : '#fff3b8';
     g.textAlign = 'center'; g.textBaseline = 'alphabetic';
     if (tag) { let q = 52; g.font = f(700, q); const tw = g.measureText(tag).width; if (tw > 1300) q *= 1300 / tw; g.font = f(700, q); if (theme === 'block') { g.lineWidth = 12; g.strokeStyle = '#1c4f80'; g.lineJoin = 'round'; g.strokeText(tag, 700, 82); } g.fillStyle = tagInk; g.fillText(tag, 700, 82); }
     g.font = f(800, s); if (theme === 'holo') { g.shadowColor = accent; g.shadowBlur = 44; } if (theme === 'block') { g.lineWidth = 22; g.lineJoin = 'round'; g.strokeStyle = '#1c4f80'; g.strokeText(name, 700, 222); }
@@ -88,7 +88,7 @@ export class Stage {
   // src: { mode:'person'|'film'|'photo', person, face, sheet, meta, glb }
   async setFigure({ src, theme, accent, animate = true }) {
     const U = this.U, id = this.job = (this.job || 0) + 1; let warn = null, f = null, actor = null, film = null; U.uTint.value.set(accent);
-    const person = async () => { const p = await loadPerson(src.person || 'office'); if (src.face && src.mode === 'person') try { await applyFace(this.r, p, src.face); } catch (e) { console.warn(e); warn = new Error('Your face could not be added'); } return p; };
+    const person = async () => { const p = await loadPerson(src.person || 'office'); if (src.mode === 'person') try { const r = src.face ? await applyFace(this.r, p, src.face) : null; await dress(this.r, p, r?.ratio, src.color); } catch (e) { console.warn(e); warn = new Error('Your face could not be added'); } return p; };
     if (theme !== 'block' && src.glb) try { f = await buildModel(src.glb); } catch (e) { console.warn(e); warn = new Error('That 3D model could not be used'); }
     if (!f && theme === 'block') { const p = await person(); actor = new Actor(p); f = this.toBlock(src, p, actor); f.userData.actor = p.root; }
     else if (!f && src.mode === 'film') { film = new Film(src.sheet, src.meta); f = new T.Group(); f.add(film.root); f.userData.top = 1.78; }
@@ -98,8 +98,8 @@ export class Stage {
     if (old) { this.film?.dispose(); this.spin.remove(old); const kill = o => { o.geometry?.dispose(); [].concat(o.material || []).forEach(m => { m.map?.dispose(); m.normalMap?.dispose(); m.dispose(); }); }; old.traverse(kill); old.userData.actor?.traverse(kill); }
     this.actor = actor; this.film = film; this.mode = src.glb && theme !== 'block' ? 'glb' : src.mode; this.theme = theme; const holo = theme === 'holo', bl = theme === 'block', bust = src.mode === 'photo' && src.meta.kind === 'bust' && !bl && !src.glb;
     f.scale.setScalar(bust ? 1.45 : 1); f.position.y = bust ? .12 : 0; this.fig = f; this.spin.add(f); this.topY = Math.min(2, f.userData.top * f.scale.y + f.position.y); f.traverse(o => { o.layers.set(holo ? 1 : 0); for (const m of [].concat(o.material || [])) if (m.isMeshStandardMaterial) { m.clippingPlanes = [this.clip]; if (holo) { m.envMapIntensity = .5; } } });
-    this.compose.visible = holo; this.pad.visible = holo; this.holoParts.forEach(o => o.visible = holo); this.studio.visible = theme === 'real'; this.blocks.visible = bl; this.ringM.color.set(accent); this.scene.environmentIntensity = holo ? .42 : bl ? .22 : .62;
-    this.hemi.intensity = holo ? .45 : bl ? .75 : .45; this.sun.intensity = holo ? 2.0 : bl ? 2.5 : 2.3; this.rim.intensity = holo ? 2.6 : 1.7; this.rim2.intensity = holo ? 2.6 : .5; this.r.toneMappingExposure = bl ? 1.12 : .92; this.sun.castShadow = !holo;
+    this.compose.visible = holo; this.pad.visible = holo; this.holoParts.forEach(o => o.visible = holo); this.studio.visible = theme === 'real'; this.blocks.visible = bl; this.ringM.color.set('#ff6b1a'); this.scene.environmentIntensity = holo ? .6 : bl ? .22 : .62;
+    this.hemi.intensity = holo ? .45 : bl ? .75 : .45; this.sun.intensity = holo ? 2.7 : bl ? 2.5 : 2.3; this.rim.intensity = holo ? 2.6 : 1.7; this.rim2.intensity = holo ? 2.6 : .5; this.r.toneMappingExposure = bl ? 1.12 : .92; this.sun.castShadow = !holo;
     if (animate) this.appear(); if (warn) throw warn;
   }
   toBlock(src, p, actor) { // photograph the person from three sides, then rebuild from cubes
@@ -112,7 +112,8 @@ export class Stage {
   }
   async playClip(url, meta) { if (this.film) { this.yaw = Math.round(this.yaw / 6.2832) * 6.2832; this.vel = 0; await this.film.play(url, meta); } }
   stopClip() { this.film?.stop(); }
-  appear() { this.reveal = still ? 1.2 : 0; }
+  appear() { this.reveal = still ? 1.2 : 0; this.hi = this.greetOn !== false && !still; }
+  gesture(n) { this.actor?.gesture(n); }
   size() { const e = this.cv.parentElement, w = e.clientWidth, h = e.clientHeight; if (!w || !h) return; this.w = w; this.h = h; this.r.setSize(w, h, false); const px = this.r.getPixelRatio(); this.rt.setSize(w * px, h * px); this.compose.material.uniforms.res.value.set(w * px, h * px); this.cam.aspect = w / h; this.frame(); }
   setPads(top, bottom) { this.pads = { top, bottom }; this.frame(); }
   frame() { // fit pad to name between the header and the buttons
@@ -132,6 +133,7 @@ export class Stage {
       if (this.ar && !this.ar.locked) { this.ar.x = Math.min(1, Math.max(-1, this.ar.x + 2 * dx / this.w)); this.ar.y = Math.min(1, Math.max(-1, this.ar.y - 2 * dy / this.h)); }
       else { this.yaw += dx * .011; this.vel = dx * .011 * 60; }
     });
+    let dn = null; e.addEventListener('pointerdown', ev => { dn = { x: ev.clientX, y: ev.clientY, t: performance.now() }; }); e.addEventListener('pointerup', ev => { if (dn && performance.now() - dn.t < 320 && Math.hypot(ev.clientX - dn.x, ev.clientY - dn.y) < 9) this.ontap?.(); });
     const up = ev => { P.delete(ev.pointerId); if (!P.size) this.drag = false; pinch = null; }; e.addEventListener('pointerup', up); e.addEventListener('pointercancel', up);
     e.addEventListener('wheel', ev => { if (!this.ar) return; ev.preventDefault(); this.setScale(this.ar.scale * (1 - ev.deltaY * .001)); this.onscale?.(this.ar.scale); }, { passive: false });
     e.addEventListener('keydown', ev => { const k = { ArrowLeft: -1, ArrowRight: 1 }[ev.key]; if (k) { this.yaw += k * .25; ev.preventDefault(); } });
@@ -151,12 +153,12 @@ export class Stage {
   }
   tick(dt) {
     const U = this.U; this.t += dt; U.uTime.value = still ? 0 : this.t;
-    if (this.reveal < 1.2) this.reveal = Math.min(1.2, this.reveal + dt / 1.5); U.uReveal.value = this.reveal; this.spark.visible = this.reveal < 1.05;
+    if (this.reveal < 1.2) this.reveal = Math.min(1.2, this.reveal + dt / 1.5); if (this.hi && this.reveal > .92) { this.hi = false; this.actor?.greet(); this.ongreet?.(); } U.uReveal.value = this.reveal; this.spark.visible = this.reveal < 1.05;
     if (!this.drag) { this.yaw += this.vel * dt; this.vel *= Math.exp(-2.6 * dt); if (Math.abs(this.vel) < .05) { const home = Math.round(this.yaw / 6.2832) * 6.2832; if (this.talking || this.t - (this.touch || 0) > 5) this.yaw = ease(this.yaw, home, 1.6, dt); } } else this.touch = this.t;
     const t = this.t, L = this.talking ? this.level : 0, flat = this.mode === 'photo' && this.theme !== 'block'; if (flat) { this.yaw = Math.max(-.62, Math.min(.62, this.yaw)); if (!this.drag) this.yaw = ease(this.yaw, 0, 3, dt); }
     const sway = this.drag || still || this.film ? 0 : Math.sin(t * .4) * (this.talking ? .05 : .12), film = this.film && this.theme !== 'block';
     if (film) { this.film.angle(this.yaw); if (this.film.v && Math.abs(this.yaw % 6.2832) > .3 && this.drag) this.film.stop(); this.spin.rotation.y = this.ar ? 0 : Math.atan2(this.cam.position.x, this.cam.position.z); } else this.spin.rotation.y = this.yaw + sway;
-    if (this.actor) { this.actor.talking = this.talking; this.actor.level = this.level; this.actor.update(still ? dt * .3 : dt); }
+    if (this.actor) { this.actor.talking = this.talking; this.actor.level = this.level; this.actor.shape = this.shape; this.actor.update(still ? dt * .3 : dt); }
     const P = this.fig?.userData.P; if (P && this.actor) this.pose(P, dt); U.uNod.value = L * .07 * Math.sin(t * 6.3) + .012 * Math.sin(t * .9); U.uTurn.value = L * .10 * Math.sin(t * 1.7) + .04 * Math.sin(t * .37);
     this.fig?.userData.mixer?.update(dt);
     this.label.position.set(0, (this.topY || 1.75) + .2, .02); this.label.material.opacity = Math.min(1, Math.max(0, this.reveal * 2 - 1));

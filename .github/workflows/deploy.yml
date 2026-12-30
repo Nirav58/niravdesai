@@ -1,0 +1,49 @@
+name: Deploy card
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      READY: ${{ secrets.DEPLOY_HOST != '' && secrets.DEPLOY_USER != '' && secrets.DA_LOGIN_KEY != '' && secrets.SETUP_CODE != '' }}
+      APP_URL: ${{ vars.APP_URL || 'https://card.360websitedemo.com' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the code
+        run: |
+          for f in server/*.php deploy/*.php; do php -l "$f"; done
+          for f in js/*.js; do node --input-type=module --check < "$f"; done
+      - name: Server details missing
+        if: env.READY != 'true'
+        run: echo "::warning::The code is fine. Add the 4 secrets listed in README.md to put the card online."
+      - name: Build release
+        if: env.READY == 'true'
+        env:
+          SETUP_CODE: ${{ secrets.SETUP_CODE }}
+        run: |
+          [ ${#SETUP_CODE} -ge 8 ] || { echo "::error::SETUP_CODE must have at least 8 characters."; exit 1; }
+          umask 022
+          mkdir /tmp/rel && cp -r server/. js vendor people app.css icon.png LICENSES.txt /tmp/rel/
+          php -r '$f="/tmp/rel/config.php"; $s=file_get_contents($f); $n=str_replace(var_export("change-this-code",true), var_export(getenv("SETUP_CODE"),true), $s, $c); if ($c!==1) exit(1); file_put_contents($f,$n);'
+          (cd /tmp/rel && tar --format=ustar -czf /tmp/release.tgz $(ls -A))
+          ls -lh /tmp/release.tgz
+      - name: Upload and install
+        if: env.READY == 'true'
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          DA_KEY: ${{ secrets.DA_LOGIN_KEY }}
+          DA_PORT: ${{ vars.DA_PORT || '2222' }}
+        run: bash deploy/panel-upload.sh

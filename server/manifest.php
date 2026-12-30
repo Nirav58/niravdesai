@@ -1,0 +1,4 @@
+<?php
+require __DIR__ . '/lib.php'; $s = clean_slug($_GET['c'] ?? ''); $c = load_card($s) ?? []; header('Content-Type: application/manifest+json'); header('Cache-Control: no-cache'); header('Access-Control-Allow-Origin: *');
+$u = pretty() ? base() . $s : base() . "?c=$s"; $i = empty($c['icon']) ? base() . 'icon.png' : base() . "media/$s/" . $c['icon'];
+echo json_encode(['name' => ($c['name'] ?? 'Hologram card') . ' card', 'short_name' => 'My card', 'id' => $u, 'start_url' => $u, 'scope' => base(), 'display' => 'standalone', 'orientation' => 'portrait', 'background_color' => '#050b0b', 'theme_color' => '#06100f', 'icons' => [['src' => $i, 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'any'], ['src' => $i, 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'maskable']]], JSON_UNESCAPED_SLASHES);

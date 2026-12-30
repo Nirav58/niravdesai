@@ -1,0 +1,26 @@
+Options -Indexes
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^(data|\.git)(/|$) - [F,L]
+RewriteRule ^(config|lib)\.php$ - [F,L]
+RewriteRule ^media/.*\.(php\d?|phtml|phar)$ - [F,L,NC]
+RewriteRule ^ - [E=HC_PRETTY:1]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^([a-z0-9-]{1,32})/?$ index.php?c=$1 [L,QSA]
+</IfModule>
+AddType application/wasm .wasm
+AddType model/gltf-binary .glb
+AddType text/javascript .js .mjs
+AddType font/woff2 .woff2
+<IfModule mod_headers.c>
+<FilesMatch "\.(wasm|tflite|woff2|glb|webp)$">
+Header set Cache-Control "public, max-age=604800"
+</FilesMatch>
+</IfModule>
+<IfModule mod_deflate.c>
+AddOutputFilterByType DEFLATE text/html text/css text/javascript application/wasm
+</IfModule>
+AddType video/mp4 .mp4
+AddType video/webm .webm
+AddType image/webp .webp

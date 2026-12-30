@@ -1,0 +1,125 @@
+// Settings (owner only), sign-in and the share sheet.
+import { app, $, el, icon, toast, showFigure, renderText, layout, source } from './main.js';
+import { store, live, state, slug, LINKS, safeUrl, clone, guessLink } from './store.js';
+import { analyse, sheetFromPhoto, loadImage, toBlob, canvas } from './photo.js';
+import { points } from './face.js';
+import { PEOPLE } from './person.js';
+import { makeSpin, makeTalk } from './film.js';
+import { record, toWav, speak, stop } from './voice.js';
+import { qrcode } from '../vendor/qrcode.mjs';
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let tab2 = null, dirty = false, pending = {}, tab = 'You', before = null, busy = false;
+const mark = () => { dirty = true; const b = $('#publish'); if (b) { b.disabled = false; b.textContent = live ? 'Save and publish' : 'Save'; } };
+const field = (label, input, note) => el('label', { class: 'f' }, el('span', {}, label), input, note ? el('small', {}, note) : null);
+const text = (o, k, label, p = {}, note) => field(label, el(p.rows ? 'textarea' : 'input', { value: o[k] || '', maxLength: 120, ...p, oninput: e => { o[k] = e.target.value; mark(); renderText(); } }), note);
+const seg = (opts, val, on, cls = '') => { const w = el('div', { class: 'seg ' + cls, role: 'group' }); for (const [v, label, extra] of opts) w.append(el('button', { type: 'button', class: v === val ? 'on' : '', 'aria-pressed': v === val, onclick: e => { w.querySelectorAll('button').forEach(b => { b.classList.toggle('on', b === e.currentTarget); b.setAttribute('aria-pressed', b === e.currentTarget); }); on(v); } }, extra || '', label)); return w; };
+const pick = (accept, cb) => { const i = el('input', { type: 'file', accept, hidden: true, onchange: () => { if (i.files[0]) cb(i.files[0]); i.remove(); } }); document.body.append(i); i.click(); };
+
+// ---------- settings ----------
+export function openEditor() {
+  if ($('#panel')) return; if (app.stage.ar) $('#ar').click(); before = clone(app.card); pending = {}; dirty = false; const oldImg = { ...app.img };
+  const p = el('aside', { id: 'panel', 'aria-label': 'Settings' }), body = el('div', { id: 'pbody' });
+  const tabs = el('nav', { class: 'tabs' }, ...['You', 'Look', 'Details', 'Links', 'Answers', 'Security'].filter(t => live || t !== 'Security').map(t => el('button', { type: 'button', class: t === tab ? 'on' : '', onclick: e => { tab = t; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.currentTarget)); draw(); } }, t)));
+  const draw = () => { stop(); app.stage.talking = false; body.replaceChildren(...TABS[tab](draw)); body.scrollTop = 0; };
+  const close = () => { stop(); app.stage.talking = false; p.remove(); document.body.classList.remove('editing'); if (location.hash === '#edit') history.replaceState(null, '', location.pathname + location.search); app.stage.size(); layout(); };
+  let sure = false; const x = el('button', { type: 'button', class: 'ghost', onclick: async () => { if (busy) return toast('Still working on your photo.'); if (dirty && !sure) { sure = true; x.textContent = 'Discard changes?'; setTimeout(() => { sure = false; x.textContent = 'Close'; }, 3500); return; } if (dirty) { app.card = before; app.img = oldImg; app.glbRef = null; renderText(); await showFigure({ animate: false }); } close(); } }, 'Close');
+  const save = el('button', { type: 'button', id: 'publish', disabled: true, onclick: async () => {
+    if (busy) return toast('Still working on your photo.'); save.disabled = true; save.textContent = 'Saving';
+    try { const c = app.card; for (const [k, b] of Object.entries(pending)) { const ref = await store.upload(b.kind, b.blob); b.set(c, ref); if (app.img[k]) app.img[k].ref = ref; delete pending[k]; } c.links = c.links.filter(l => safeUrl(l.url)); await store.save(c); app.glbRef = c.glb; dirty = false; before = clone(c); save.textContent = 'Saved'; toast(live ? 'Your card is live.' : window.claude?.use ? 'Saved in this browser.' : 'Saved in this browser. Tap the share button to get your card file.'); await wait(700); close(); }
+    catch (e) { mark(); toast(e.status === 401 ? 'You are signed out. Open this page again and sign in.' : e.message); }
+  } }, live ? 'Save and publish' : 'Save');
+  p.append(el('header', {}, x, el('h2', {}, 'Settings'), save), tabs, body); document.body.append(p); document.body.classList.add('editing'); draw(); app.stage.size(); layout(); setTimeout(() => { app.stage.size(); layout(); }, 60);
+}
+
+const fresh = () => 'new-' + Math.random().toString(36).slice(2);
+function stash(key, kind, blob, set, cv) { const ref = fresh(); if (cv) app.img[key] = { ref, canvas: cv }; pending[key] = { kind, blob, set }; set(app.card, ref); mark(); }
+async function icon512(cv, cx, cy, size) { const ic = canvas(512, 512), g = ic.getContext('2d'), gr = g.createRadialGradient(256, 200, 20, 256, 256, 380); gr.addColorStop(0, '#3f8f86'); gr.addColorStop(1, '#0b1c1b'); g.fillStyle = gr; g.fillRect(0, 0, 512, 512); g.imageSmoothingQuality = 'high'; g.drawImage(cv, cx - size / 2, cy - size / 2, size, size, 0, 0, 512, 512); pending.icon = { kind: 'image', blob: await toBlob(ic, 'image/png'), set: (c, r) => { c.icon = r; } }; }
+async function work(redraw, job) { // one long task at a time, with real progress
+  if (busy) return; busy = true; const box = $('#work'), p = box.querySelector('p'); box.hidden = false; p.textContent = 'Opening the photo tools. The first time takes a little longer'; await wait(40);
+  try { await job((t, k) => { p.textContent = k > 0 ? `${t}, ${Math.round(k * 100)}%` : t; }); } catch (e) { console.error(e); toast(e.message || 'That did not work. Please try another file.'); } finally { busy = false; box.hidden = true; redraw(); }
+}
+const useSelfie = (blob, redraw) => work(redraw, async say => {
+  const ph = await loadImage(blob); say('Finding your face'); let lm = await points(ph);
+  if (!lm) { const s = Math.min(ph.width, ph.height); const c = canvas(s, s); c.getContext('2d').drawImage(ph, (ph.width - s) / 2, 0, s, s, 0, 0, s, s); lm = await points(c); if (lm) { const ox = (ph.width - s) / 2; lm = lm.map(q => [q[0] + ox, q[1], q[2]]); } }
+  if (!lm) throw new Error('I could not see a face. Look straight at the camera in good light, without sunglasses.');
+  const xs = lm.map(q => q[0]), ys = lm.map(q => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), sz = Math.max(x1 - x0, y1 - y0) * 1.5, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 - sz * .06; if (y1 - y0 < 110) throw new Error('Your face is too small in this photo. Come closer to the camera.');
+  const N = 768, k = N / sz, c = canvas(N, N), g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(ph, cx - sz / 2, cy - sz / 2, sz, sz, 0, 0, N, N);
+  const av = app.card.avatar; av.lm = lm.flatMap(q => [(q[0] - cx + sz / 2) * k, (q[1] - cy + sz / 2) * k, q[2] * k].map(v => Math.round(v * 10) / 10)); av.mode = 'person'; app.card.glb = ''; stash('selfie', 'image', await toBlob(c, 'image/webp', .92), (q, r) => { q.avatar.selfie = r; }, c); await icon512(c, N / 2, N / 2, N * .96); say('Building your 3D person'); await wait(20); await showFigure();
+  const yaw = Math.abs((lm[1][0] - x0) / (x1 - x0) - .5); if (yaw > .13) toast('Your head is turned in this photo. A straight one looks better.');
+});
+const usePhoto = (blob, redraw) => work(redraw, async say => { const an = await analyse(await loadImage(blob), say); say('Building your figure'); const s = sheetFromPhoto(an), av = app.card.avatar; av.mode = 'photo'; av.kind = s.kind; av.face = s.face; app.card.glb = ''; stash('sheet', 'image', await toBlob(s.sheet), (c, r) => { c.avatar.sheet = r; }, s.sheet); await icon512(s.sheet, s.face.x + s.face.w / 2, s.face.y + s.face.h * .42, s.face.h * 2); await showFigure(); });
+const useSpin = (file, redraw) => work(redraw, async say => { const r = await makeSpin(file, say), av = app.card.avatar, m = r.meta; av.mode = 'film'; av.filmMeta = { ...m, dir: 1 }; app.card.glb = ''; stash('film', 'image', r.blob, (c, q) => { c.avatar.film = q; }, r.canvas); const h = (m.foot - m.top) * .2; await icon512(r.canvas, m.mid, m.top + h * .45, h); await showFigure(); });
+
+async function selfie(redraw) {
+  let st; try { st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } } }); } catch { return toast(isSecureContext ? 'The camera is not available here. Choose a photo from your gallery.' : 'The camera needs an https:// address. Choose a photo from your gallery.'); }
+  const v = el('video', { autoplay: true, playsInline: true, muted: true }), n = el('p', {}, 'Keep your face inside the shape and look straight ahead'); v.srcObject = st; 
+  const done = () => { st.getTracks().forEach(t => t.stop()); d.remove(); };
+  const snap = async () => { b.disabled = true; for (let i = 3; i; i--) { n.textContent = String(i); n.className = 'count'; await wait(800); } const c = canvas(v.videoWidth, v.videoHeight), g = c.getContext('2d'); g.drawImage(v, 0, 0); done(); useSelfie(await toBlob(c, 'image/jpeg', .95), redraw); };
+  const b = el('button', { type: 'button', class: 'cta', onclick: snap }, 'Take photo'), d = el('div', { id: 'selfie' }, v, el('div', { class: 'oval' }), n, el('div', { class: 'row' }, el('button', { type: 'button', onclick: done }, 'Cancel'), b)); document.body.append(d);
+}
+
+const TABS = {
+  You(redraw) {
+    const av = app.card.avatar, way = tab2 ?? av.mode, out = [seg([['film', 'Film myself'], ['person', 'Selfie'], ['photo', 'Full photo']], way, v => { tab2 = v; if (v === 'person' || (v === 'film' && av.film) || (v === 'photo' && av.sheet)) { av.mode = v; mark(); showFigure(); } redraw(); })], btn = (t, f, c) => el('button', { type: 'button', class: c || '', onclick: f }, t);
+    if (way === 'film') {
+      out.push(el('p', { class: 'lead' }, 'The most real result: it is you, not a model.'), el('ol', { class: 'steps' }, el('li', {}, 'Stand the phone upright, 3 metres away, at chest height. Your shoes and head must both show.'), el('li', {}, 'Use a plain wall, good light, and clothes in a different colour from the wall.'), el('li', {}, 'Face the camera, press record, and turn slowly on the spot for about 10 seconds until you face it again.')),
+        el('div', { class: 'row' }, btn(av.film ? 'Film again' : 'Film or choose my turn video', () => pick('video/*', f => useSpin(f, redraw)), 'cta')));
+      if (av.film) out.push(el('div', { class: 'row' }, btn('Spins the wrong way? Reverse it', () => { av.filmMeta.dir = -(av.filmMeta.dir || 1); mark(); showFigure({ animate: false }); })), el('p', { class: 'note' }, 'Next: open Answers and film yourself saying each one. Your lips, hands and voice will play in the hologram.'));
+      out.push(el('p', { class: 'note' }, 'Your video is cut out on this device and is never uploaded. Only the finished cut-out is saved. It takes about a minute or two.'));
+    } else if (way === 'person') {
+      out.push(el('div', { class: 'two' }, el('button', { type: 'button', class: 'big', onclick: () => selfie(redraw) }, icon('camera'), el('b', {}, 'Take a selfie'), el('small', {}, 'Uses your camera')), el('button', { type: 'button', class: 'big', onclick: () => pick('image/*', f => useSelfie(f, redraw)) }, icon('other'), el('b', {}, 'Choose a photo'), el('small', {}, 'From your gallery'))));
+      out.push(el('p', { class: 'note' }, 'Your face goes on a real 3D person who turns, moves and talks. Look straight ahead, mouth closed, soft light from the front, no glasses.'), el('h3', {}, 'Pick the person closest to your hair and clothes'));
+      out.push(el('div', { class: 'ppl' }, ...Object.entries(PEOPLE).map(([k, [n]]) => el('button', { type: 'button', class: av.person === k ? 'on' : '', 'aria-pressed': av.person === k, onclick: async () => { if (busy) return; av.person = k; av.mode = 'person'; mark(); await showFigure(); redraw(); } }, el('img', { src: `people/${k}/thumb.webp`, alt: '', loading: 'lazy' }), n))));
+      if (av.selfie) out.push(el('div', { class: 'row' }, btn('Remove my face', async () => { av.selfie = ''; av.lm = null; delete pending.selfie; mark(); await showFigure(); redraw(); })));
+    } else out.push(el('p', { class: 'note' }, 'One standing photo, head to shoes. It looks real from the front and turns a little to each side. For a full spin, use Film myself.'), el('div', { class: 'row' }, btn(av.sheet ? 'Choose another photo' : 'Choose a standing photo', () => pick('image/*', f => usePhoto(f, redraw)), 'cta')));
+    out.push(el('details', {}, el('summary', {}, 'I have my own 3D model (.glb)'), el('p', { class: 'note' }, 'It replaces the figure in the Hologram and Real 3D looks. Up to 15 MB.'),
+      el('div', { class: 'row' }, btn(app.card.glb ? 'Replace model' : 'Add .glb file', () => pick('.glb,model/gltf-binary', async f => { if (f.size > 15e6) return toast('That file is over 15 MB. Export a smaller one.'); const b = await f.arrayBuffer(); if (new DataView(b).getUint32(0, true) !== 0x46546c67) return toast('That is not a .glb file.'); app.glb = b; app.glbRef = app.card.glb = 'new'; pending.glb = { kind: 'glb', blob: f, set: (c, r) => { c.glb = r; } }; mark(); await showFigure(); redraw(); })), app.card.glb ? btn('Remove model', async () => { app.card.glb = ''; delete pending.glb; mark(); await showFigure(); redraw(); }) : null)));
+    return out;
+  },
+  Look(redraw) {
+    const c = app.card, themes = [['holo', 'Hologram', 'Light beam and scan lines'], ['real', 'Real 3D', 'Full colour, studio light'], ['block', 'Block', 'Pixel face, cube body']];
+    const out = [el('div', { class: 'themes' }, ...themes.map(([v, n, d]) => el('button', { type: 'button', class: 'th ' + v + (c.theme === v ? ' on' : ''), 'aria-pressed': c.theme === v, onclick: async () => { c.theme = v; mark(); await showFigure(); redraw(); } }, el('i'), el('b', {}, n), el('small', {}, d))))];
+    if (c.theme === 'holo') out.push(el('h3', {}, 'Light colour'), el('div', { class: 'cols' }, ...['#7ff0e0', '#6fb7ff', '#c79bff', '#ff8fb8', '#ffc56b', '#9df07a'].map(v => el('button', { type: 'button', class: 'dot' + (c.accent === v ? ' on' : ''), style: `background:${v}`, 'aria-label': 'Colour ' + v, onclick: async () => { c.accent = v; mark(); await showFigure({ animate: false }); redraw(); } })), el('label', { class: 'col' }, el('input', { type: 'color', value: c.accent, oninput: e => { c.accent = e.target.value; app.stage.U.uTint.value.set(c.accent); document.body.style.setProperty('--accent', c.accent); mark(); renderText(); } }), 'Custom')));
+    out.push(el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => app.stage.appear() }, 'Play the entrance'))); return out;
+  },
+  Details() { const c = app.card; return [text(c, 'name', 'Name', { maxLength: 40 }), text(c, 'tagline', 'Line above your name', { maxLength: 40 }), text(c, 'title', 'Job title'), text(c, 'company', 'Company'), text(c, 'phone', 'Phone', { type: 'tel', placeholder: '+91 98000 00000' }), text(c, 'email', 'Email', { type: 'email' }), text(c, 'website', 'Website', { type: 'url' }), el('p', { class: 'note' }, 'Phone and email go into the contact that people save. Leave them empty if you do not want them public.')]; },
+  Links(redraw) {
+    const c = app.card, rows = c.links.map((l, i) => el('div', { class: 'lk' }, el('select', { 'aria-label': 'Type of link', onchange: e => { l.type = e.target.value; mark(); renderText(); redraw(); } }, ...Object.entries(LINKS).map(([k, v]) => el('option', { value: k, selected: k === l.type }, v[0]))), el('input', { type: 'url', 'aria-label': 'Address', value: l.url, placeholder: LINKS[l.type]?.[2] || 'https://', maxLength: 300, oninput: e => { l.url = e.target.value.trim(); const k = guessLink(l.url); if (k && k !== l.type) { l.type = k; e.target.previousElementSibling.value = k; } e.target.classList.toggle('bad', !!l.url && !safeUrl(l.url)); mark(); renderText(); } }), el('button', { type: 'button', 'aria-label': 'Move up', disabled: !i, onclick: () => { c.links.splice(i - 1, 0, c.links.splice(i, 1)[0]); mark(); renderText(); redraw(); } }, '↑'), el('button', { type: 'button', 'aria-label': 'Remove', onclick: () => { c.links.splice(i, 1); mark(); renderText(); redraw(); } }, '×')));
+    return [...rows, c.links.length < 8 ? el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => { const used = c.links.map(l => l.type); c.links.push({ type: Object.keys(LINKS).find(k => !used.includes(k)) || 'other', url: '' }); mark(); redraw(); } }, 'Add a link')) : null, el('p', { class: 'note' }, 'Up to 8. They float on both sides of you.')].filter(Boolean);
+  },
+  Answers(redraw) {
+    const c = app.card, voice = (o, key) => { // record or upload your own voice
+      const src = pending[key]?.src || (o.audio ? store.url(o.audio) : ''), set = async b => { try { const w = await toWav(b); pending[key] = { kind: 'audio', blob: w, src: URL.createObjectURL(w), set: (_, r) => { o.audio = r; } }; mark(); } catch { toast('That sound could not be read.'); } redraw(); };
+      let rec; const rb = el('button', { type: 'button', onclick: async () => { if (!rec) { try { rec = await record(); rb.textContent = 'Stop recording'; rb.classList.add('rec'); const mine = rec; setTimeout(() => { if (rec === mine) rb.click(); }, 45000); } catch { toast('The microphone is not available here. You can upload a sound file.'); } } else { const r = rec; rec = null; set(await r.stop()); } } }, src ? 'Record again' : 'Record my voice');
+      const vk = 'v' + key, film = app.card.avatar.mode === 'film' ? el('button', { type: 'button', class: o.clip ? '' : 'cta', onclick: () => pick('video/*', f => work(redraw, async say => { const r = await makeTalk(f, say); o.clipMeta = r.meta; o.clip = 'new'; pending[vk] = { kind: 'video', blob: r.blob, src: URL.createObjectURL(r.blob), set: (_, q) => { o.clip = q; } }; mark(); try { const w = await toWav(f, 25); pending[key] = { kind: 'audio', blob: w, src: URL.createObjectURL(w), set: (_, q) => { o.audio = q; } }; } catch { toast('The video has no sound I can read. Record your voice below.'); } })) }, o.clip ? 'Film again' : 'Film this answer') : null;
+      return el('div', { class: 'row' }, film, rb, src ? null : el('button', { type: 'button', onclick: () => pick('audio/*', set) }, 'Upload sound'), el('button', { type: 'button', onclick: () => { app.stage.talking = true; if (o.clip && app.card.avatar.mode === 'film') app.stage.playClip(pending[vk]?.src || store.url(o.clip), o.clipMeta).catch(() => {}); speak({ text: o.a || o.t || '', src, lang: c.lang, pitch: c.pitch, level: v => { app.stage.level = v; }, done: () => { app.stage.talking = false; app.stage.stopClip(); } }); } }, 'Play'), src ? el('button', { type: 'button', onclick: () => { delete pending[key]; delete pending[vk]; o.audio = ''; o.clip = ''; mark(); redraw(); } }, 'Remove') : null);
+    };
+    return [el('p', { class: 'note' }, app.card.avatar.mode === 'film' ? 'Film each answer, standing in the same place, up to 25 seconds. Your voice comes from the video.' : 'Record your own voice for the best effect. The lips follow the sound. Without a recording, the visitor’s phone reads the text aloud.'), el('div', { class: 'qa1' }, text(c.intro, 't', 'When they tap “Tap to hear me”', { rows: 3, maxLength: 400 }), voice(c.intro, 'a-intro')),
+      ...c.qa.map((q, i) => el('div', { class: 'qa1' }, text(q, 'q', 'Question ' + (i + 1), { maxLength: 40 }), text(q, 'a', 'Your answer', { rows: 3, maxLength: 500 }), voice(q, 'a-' + i))),
+      field('Reading language', el('select', { onchange: e => { c.lang = e.target.value; mark(); } }, ...[['en-IN', 'English (India)'], ['en-GB', 'English (UK)'], ['en-US', 'English (US)'], ['hi-IN', 'Hindi'], ['gu-IN', 'Gujarati'], ['ar-SA', 'Arabic'], ['it-IT', 'Italian']].map(([v, n]) => el('option', { value: v, selected: v === c.lang }, n)))), el('h3', {}, 'Reading voice'), seg([[.8, 'Deeper'], [1, 'Natural'], [1.2, 'Higher']], c.pitch, v => { c.pitch = v; mark(); })];
+  },
+  Security() {
+    const a = el('input', { type: 'password', autocomplete: 'current-password' }), b = el('input', { type: 'password', autocomplete: 'new-password' });
+    return [el('p', { class: 'note' }, 'Visitors only ever see the card. The settings button shows on devices where you are signed in.'), el('h3', {}, 'Change password'), field('Current password', a), field('New password', b, 'At least 10 characters. This signs out your other devices.'), el('div', { class: 'row' }, el('button', { type: 'button', onclick: async () => { try { await store.api('password', { old: a.value, pass: b.value }); a.value = b.value = ''; toast('Password changed.'); } catch (e) { toast(e.message); } } }, 'Change password'), el('button', { type: 'button', onclick: async () => { await store.api('logout').catch(() => {}); location.href = store.link(); } }, 'Sign out'))];
+  }
+};
+
+// ---------- sheets ----------
+function sheet(title, ...kids) { $('dialog')?.remove(); const d = el('dialog', { onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } }, el('div', { class: 'sh' }, el('header', {}, el('h2', {}, title), el('button', { type: 'button', class: 'ghost', onclick: () => d.close() }, 'Close')), ...kids)); document.body.append(d); d.showModal(); return d; }
+
+export function openShare() {
+  const url = store.link(), q = qrcode(0, 'M'); q.addData(url); q.make(); const n = q.getModuleCount(); let p = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) p += `M${x} ${y}h1v1h-1z`;
+  const box = el('div', { class: 'qr', role: 'img', 'aria-label': 'QR code for this card' }); box.innerHTML = `<svg viewBox="-2 -2 ${n + 4} ${n + 4}" shape-rendering="crispEdges"><path fill="#0c1514" d="${p}"/></svg>`;
+  const copy = (t, m) => navigator.clipboard.writeText(t).then(() => toast(m), () => toast('Copying is blocked here. Select the text instead.'));
+  const embed = `<script src="${new URL('embed.js', location.href).href}" data-card="${slug}" async><\/script>`;
+  sheet('Share this card', box, el('input', { readOnly: true, value: url, 'aria-label': 'Card link', onfocus: e => e.target.select() }),
+    el('div', { class: 'row' }, el('button', { type: 'button', class: 'cta', onclick: () => copy(url, 'Link copied.') }, 'Copy link'), el('a', { class: 'btn', target: '_blank', rel: 'noopener', href: 'https://wa.me/?text=' + encodeURIComponent(`${app.card.name}: ${url}`) }, 'Send on WhatsApp'), navigator.share && live ? el('button', { type: 'button', onclick: () => navigator.share({ title: app.card.name, url }).catch(() => {}) }, 'More') : null),
+    live ? el('p', { class: 'note' }, 'To keep it on your phone, open the browser menu and choose “Add to Home screen”.') : window.claude?.use ? el('p', { class: 'note' }, 'This is a private preview, so other people cannot open the link yet. After you put the card on your own site, this shows your public link.') : state.owner ? el('div', {}, el('h3', {}, 'Show your card to everyone'), el('p', { class: 'note' }, 'Your changes are only in this browser. Download your card file and upload it to your GitHub repository, next to index.html. To edit later, add #edit to the link.'), el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => { const h = URL.createObjectURL(new Blob([JSON.stringify(app.card)], { type: 'application/json' })), l = el('a', { href: h, download: 'card.json' }); document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(h), 9000); } }, 'Download card.json'))) : null,
+    live && state.owner ? el('details', {}, el('summary', {}, 'Floating bubble for your website'), el('textarea', { readOnly: true, rows: 3, value: embed, onfocus: e => e.target.select() }), el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => copy(embed, 'Code copied.') }, 'Copy code'))) : null);
+}
+
+export function openSignIn() {
+  const fresh = !state.exists, name = el('input', { value: slug, autocomplete: 'username', placeholder: 'nirav', maxLength: 32 }), pw = el('input', { type: 'password', autocomplete: fresh ? 'new-password' : 'current-password', required: true }), inv = el('input', { type: 'password', autocomplete: 'off' }), err = el('p', { class: 'err', role: 'alert' });
+  const f = el('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; b.disabled = true; try { const s = fresh ? name.value.trim().toLowerCase() : slug, r = await store.api(fresh ? 'create' : 'login', { slug: s, pass: pw.value, invite: inv.value }); location.href = r.url + '#edit'; if (!fresh) location.reload(); } catch (x) { err.textContent = x.message; b.disabled = false; } } }, fresh ? field('Card name in the link', name, 'Small letters, numbers and dashes') : null, field('Password', pw, fresh ? 'At least 10 characters' : ''), fresh ? field('Setup code', inv, 'The code you set in config.php') : null, err), b = el('button', { class: 'cta' }, fresh ? 'Create my card' : 'Sign in'); f.append(b); sheet(fresh ? 'Create a card' : 'Sign in to edit', f);
+}
